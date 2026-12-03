@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import random
 import string
 import threading
@@ -202,6 +203,8 @@ def lane_worker(lane: int, args, out: Path) -> dict:
     while successes < target and attempts < max_attempts:
         attempts += 1
         print(f"[w{lane}] attempt {attempts}/{max_attempts} success={successes}/{target}", flush=True)
+        if args.account_delay > 0:
+            time.sleep(random.uniform(0, args.account_delay))
         try:
             rec = run_one(
                 proxy=args.proxy,
@@ -229,6 +232,8 @@ def main() -> int:
     ap.add_argument("--workers", type=int, default=1, help="concurrent lanes")
     ap.add_argument("--count", type=int, default=0, help="successful accounts per lane (0 = legacy --accounts)")
     ap.add_argument("--max-attempts", type=int, default=0, help="attempts per lane (default count*4)")
+    ap.add_argument("--solver-cooldown", type=float, default=8.0, help="seconds between captcha solves (serialized)")
+    ap.add_argument("--account-delay", type=float, default=5.0, help="max random delay before each account attempt")
     ap.add_argument("--proxy", default=PROXY, help='proxy URL, "" for direct')
     ap.add_argument("--headless", action="store_true")
     ap.add_argument("--captcha-mode", choices=["audio", "image", "auto"], default="audio")
@@ -239,6 +244,7 @@ def main() -> int:
     ap.add_argument("--out-dir", default="out")
     args = ap.parse_args()
 
+    os.environ["DYNU_SOLVER_COOLDOWN"] = str(args.solver_cooldown)
     out = Path(args.out_dir)
     if args.count > 0:
         workers = max(1, min(16, args.workers))
