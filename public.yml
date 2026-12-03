@@ -10,11 +10,11 @@ on:
       workers:
         description: "每个 job 的并发 lane 数"
         required: false
-        default: "5"
+        default: "3"
       count:
-        description: "每个 lane 的目标成功账号数"
+        description: "每个 lane 的目标成功账号数（轮数）"
         required: false
-        default: "15"
+        default: "2"
       captcha_mode:
         description: "打码模式: audio / image / auto"
         required: false
