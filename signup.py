@@ -85,6 +85,24 @@ def _playwright_proxy(proxy: str | None):
     return {"server": proxy} if proxy else None
 
 
+def open_signup(page) -> None:
+    last = ""
+    for attempt in range(1, 6):
+        try:
+            page.goto(DYNU_SIGNUP_URL, wait_until="domcontentloaded", timeout=45000)
+            page.wait_for_selector("#Firstname", timeout=20000)
+            return
+        except Exception as exc:
+            last = f"{type(exc).__name__}: {exc}"
+            print(f"[signup] page retry {attempt}/5: {last}; url={page.url}", flush=True)
+            try:
+                print("[signup] title:", page.title(), flush=True)
+            except Exception:
+                pass
+            page.wait_for_timeout(3000 + attempt * 2000)
+    raise RuntimeError("signup page unavailable: " + last)
+
+
 def create_account(proxy: str = PROXY, headless: bool = False, captcha_mode: str = "audio") -> dict:
     mail = TempMail()
     email, mail_token = mail.create()
@@ -109,9 +127,9 @@ def create_account(proxy: str = PROXY, headless: bool = False, captcha_mode: str
             args=["--disable-blink-features=AutomationControlled", "--no-first-run", "--no-default-browser-check"],
         )
         page = browser.new_page()
-        page.set_default_timeout(60000)
-        page.goto(DYNU_SIGNUP_URL, wait_until="domcontentloaded", timeout=60000)
-        page.wait_for_timeout(2000)
+        page.set_default_timeout(45000)
+        open_signup(page)
+        page.wait_for_timeout(1000)
         page.locator("#Firstname").fill(acct["first"])
         page.locator("#Lastname").fill(acct["last"])
         page.locator("#Username").fill(acct["username"])
@@ -147,7 +165,7 @@ def create_account(proxy: str = PROXY, headless: bool = False, captcha_mode: str
         "post_url": resp.url,
     }
     try:
-        msg = mail.wait_for("dynu", timeout=120)
+        msg = mail.wait_for("dynu", timeout=240)
         result["mail_subject"] = msg.get("subject")
         result["mail_html"] = msg.get("body_html") or ""
         result["mail_plain"] = msg.get("body_plain") or ""
