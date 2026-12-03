@@ -12,6 +12,8 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -27,7 +29,11 @@ class SolverError(RuntimeError):
     pass
 
 
-def solve_v2(
+_solver_lock = threading.Lock()
+_last_solve = 0.0
+
+
+def _solve_once(
     sitekey: str = DYNU_SITEKEY,
     url: str = DYNU_SIGNUP_URL,
     *,
@@ -86,6 +92,49 @@ def solve_v2(
     if not payload.get("success") or not payload.get("token"):
         raise SolverError(f"solver failed: {payload.get('error') or payload}")
     return payload
+
+
+def solve_v2(
+    sitekey: str = DYNU_SITEKEY,
+    url: str = DYNU_SIGNUP_URL,
+    *,
+    mode: str = "auto",
+    proxy: str | None = DEFAULT_PROXY,
+    headless: bool = False,
+    timeout: int = 240,
+) -> dict:
+    """Serialize solves, apply cooldown, retry one transient solver failure."""
+    global _last_solve
+    cooldown = float(os.environ.get("DYNU_SOLVER_COOLDOWN", "0") or 0)
+    with _solver_lock:
+        wait = cooldown - (time.time() - _last_solve)
+        if wait > 0:
+            time.sleep(wait)
+        last_exc: Exception | None = None
+        try:
+            for attempt in range(1, 3):
+                try:
+                    return _solve_once(
+                        sitekey=sitekey,
+                        url=url,
+                        mode=mode,
+                        proxy=proxy,
+                        headless=headless,
+                        timeout=timeout,
+                    )
+                except SolverError as exc:
+                    last_exc = exc
+                    msg = str(exc).lower()
+                    if attempt == 1 and "rate limited" not in msg:
+                        print(f"  solver retry after {type(exc).__name__}: {str(exc)[:160]}", flush=True)
+                        time.sleep(3)
+                        continue
+                    raise
+            if last_exc is not None:
+                raise last_exc
+            raise SolverError("solver failed without exception")
+        finally:
+            _last_solve = time.time()
 
 
 if __name__ == "__main__":
