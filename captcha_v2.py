@@ -94,6 +94,39 @@ def _solve_once(
     return payload
 
 
+def _run_with_retry(
+    sitekey: str,
+    url: str,
+    *,
+    mode: str,
+    proxy: str | None,
+    headless: bool,
+    timeout: int,
+) -> dict:
+    last_exc: Exception | None = None
+    for attempt in range(1, 3):
+        try:
+            return _solve_once(
+                sitekey=sitekey,
+                url=url,
+                mode=mode,
+                proxy=proxy,
+                headless=headless,
+                timeout=timeout,
+            )
+        except SolverError as exc:
+            last_exc = exc
+            msg = str(exc).lower()
+            if attempt == 1 and "rate limited" not in msg:
+                print(f"  solver retry after {type(exc).__name__}: {str(exc)[:160]}", flush=True)
+                time.sleep(3)
+                continue
+            raise
+    if last_exc is not None:
+        raise last_exc
+    raise SolverError("solver failed without exception")
+
+
 def solve_v2(
     sitekey: str = DYNU_SITEKEY,
     url: str = DYNU_SIGNUP_URL,
@@ -103,36 +136,23 @@ def solve_v2(
     headless: bool = False,
     timeout: int = 240,
 ) -> dict:
-    """Serialize solves, apply cooldown, retry one transient solver failure."""
+    """Concurrent by default. DYNU_SOLVER_COOLDOWN>0 serializes solves."""
     global _last_solve
     cooldown = float(os.environ.get("DYNU_SOLVER_COOLDOWN", "0") or 0)
+    if cooldown <= 0:
+        return _run_with_retry(
+            sitekey=sitekey, url=url, mode=mode, proxy=proxy,
+            headless=headless, timeout=timeout,
+        )
     with _solver_lock:
         wait = cooldown - (time.time() - _last_solve)
         if wait > 0:
             time.sleep(wait)
-        last_exc: Exception | None = None
         try:
-            for attempt in range(1, 3):
-                try:
-                    return _solve_once(
-                        sitekey=sitekey,
-                        url=url,
-                        mode=mode,
-                        proxy=proxy,
-                        headless=headless,
-                        timeout=timeout,
-                    )
-                except SolverError as exc:
-                    last_exc = exc
-                    msg = str(exc).lower()
-                    if attempt == 1 and "rate limited" not in msg:
-                        print(f"  solver retry after {type(exc).__name__}: {str(exc)[:160]}", flush=True)
-                        time.sleep(3)
-                        continue
-                    raise
-            if last_exc is not None:
-                raise last_exc
-            raise SolverError("solver failed without exception")
+            return _run_with_retry(
+                sitekey=sitekey, url=url, mode=mode, proxy=proxy,
+                headless=headless, timeout=timeout,
+            )
         finally:
             _last_solve = time.time()
 
