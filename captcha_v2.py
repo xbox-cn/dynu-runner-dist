@@ -1,0 +1,99 @@
+"""reCAPTCHA v2 solver wrapper for the Dynu project.
+
+Uses the local solver package at:
+  recaptcha-v2-solver-20261204/recaptcha-v2-solver
+
+The solver writes its JSON result to stdout; model/browser logs go to stderr.
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+SOLVER_DIR = ROOT / "recaptcha-v2-solver-20261204" / "recaptcha-v2-solver"
+DEFAULT_VENV_PY = ROOT / ".venv-v2solver" / "Scripts" / "python.exe"
+DEFAULT_PROXY = "http://127.0.0.1:7897"
+
+DYNU_SITEKEY = "6LdtERwTAAAAAPQ1tk7JzjGrdI-hYGI1xe2b1LdZ"
+DYNU_SIGNUP_URL = "https://www.dynu.com/en-US/ControlPanel/CreateAccount"
+
+
+class SolverError(RuntimeError):
+    pass
+
+
+def solve_v2(
+    sitekey: str = DYNU_SITEKEY,
+    url: str = DYNU_SIGNUP_URL,
+    *,
+    mode: str = "auto",
+    proxy: str | None = DEFAULT_PROXY,
+    headless: bool = False,
+    timeout: int = 240,
+) -> dict:
+    """Return {'success', 'mode', 'token', 'elapsed', 'error'}."""
+    py = Path(os.environ.get("V2_PYTHON") or (DEFAULT_VENV_PY if DEFAULT_VENV_PY.is_file() else sys.executable))
+    if not py.is_file():
+        raise SolverError(f"solver python missing: {py}")
+    cmd = [
+        str(py),
+        str(SOLVER_DIR / "solve.py"),
+        "--sitekey", sitekey,
+        "--url", url,
+        "--mode", mode,
+        "--json",
+        "--timeout", str(timeout),
+        "--proxy", proxy or "",
+    ]
+    if headless:
+        cmd.append("--headless")
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUNBUFFERED"] = "1"
+    if proxy:
+        env["HTTP_PROXY"] = proxy
+        env["HTTPS_PROXY"] = proxy
+        env["V2_PROXY"] = proxy
+    weights = SOLVER_DIR / "yolo26x.pt"
+    if weights.is_file():
+        env.setdefault("V2_YOLO_WEIGHTS", str(weights))
+    with tempfile.TemporaryDirectory(prefix="dynu-v2-") as work:
+        result = subprocess.run(
+            cmd,
+            cwd=work,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout + 180,
+        )
+    lines = [line.strip() for line in result.stdout.splitlines() if line.strip().startswith("{")]
+    if not lines:
+        raise SolverError(
+            f"solver produced no JSON (rc={result.returncode}): "
+            f"{(result.stdout or result.stderr)[-1200:]}"
+        )
+    try:
+        payload = json.loads(lines[-1])
+    except json.JSONDecodeError as exc:
+        raise SolverError(f"solver JSON invalid: {exc}: {lines[-1][:500]}") from exc
+    if not payload.get("success") or not payload.get("token"):
+        raise SolverError(f"solver failed: {payload.get('error') or payload}")
+    return payload
+
+
+if __name__ == "__main__":
+    res = solve_v2(mode="audio", headless=False)
+    print(json.dumps({
+        "success": res["success"],
+        "mode": res["mode"],
+        "elapsed": res["elapsed"],
+        "token_len": len(res["token"]),
+        "token_head": res["token"][:40] + "...",
+    }, ensure_ascii=False))
