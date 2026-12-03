@@ -177,8 +177,6 @@ jobs:
             "--captcha-mode", $env:INPUT_CAPTCHA_MODE,
             "--proxy=$($env:INPUT_PROXY)",
             "--max-per-account=$($env:INPUT_MAX_PER_ACCOUNT)",
-            "--solver-cooldown", "8",
-            "--account-delay", "5",
             "--headless",
             "--out-dir", "out"
           )
