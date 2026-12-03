@@ -1,0 +1,279 @@
+"""Create Dynu free accounts + free DDNS hosts + MX + short-domain upload."""
+from __future__ import annotations
+
+import argparse
+import json
+import random
+import string
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from dynu_api import DynuAPI, DynuAPIError
+from signup import create_account, verify_login_get_key
+from upload import DEFAULT_API_KEY, upload_domains
+
+PROXY = "http://127.0.0.1:7897"
+FREE_DOMAINS = [
+    "accesscam.org",
+    "camdvr.org",
+    "ddnsgeek.com",
+    "freeddns.org",
+    "gleeze.com",
+    "kozow.com",
+    "ooguy.com",
+]
+MX_HOST = "mx.minecraft.fashion"
+MX_PRIORITY = 10
+DEFAULT_MAX_HOSTS = 4
+PLACEHOLDER_IPV4 = "1.2.3.4"
+_save_lock = threading.Lock()
+
+
+def random_prefix(n: int = 10) -> str:
+    first = random.choice(string.ascii_lowercase)
+    rest = "".join(random.choices(string.ascii_lowercase + string.digits, k=n - 1))
+    return first + rest
+
+
+def find_domain(api: DynuAPI, name: str) -> dict | None:
+    for item in api.dns_list():
+        if (item.get("name") or "").lower() == name.lower():
+            return item
+    return None
+
+
+def create_host(api: DynuAPI, base_domain: str, mx_host: str = MX_HOST, mx_priority: int = MX_PRIORITY, max_tries: int = 12) -> dict:
+    for attempt in range(1, max_tries + 1):
+        name = f"{random_prefix()}.{base_domain}"
+        try:
+            api.add_dns(name, PLACEHOLDER_IPV4)
+        except DynuAPIError as exc:
+            print(f"  add {name} failed: {exc}", flush=True)
+            continue
+        item = find_domain(api, name)
+        if not item:
+            print(f"  add {name} ok but not listed", flush=True)
+            continue
+        domain_id = int(item["id"])
+        mx_ok = False
+        for mx_try in range(3):
+            try:
+                api.add_mx(domain_id, mx_host, mx_priority, 300, "")
+                mx_ok = True
+                break
+            except DynuAPIError as exc:
+                print(f"  mx {name} try {mx_try + 1}: {exc}", flush=True)
+                time.sleep(1)
+        records = api.records(domain_id)
+        mx_records = [r for r in records if r.get("recordType") == "MX"]
+        if not mx_ok and not mx_records:
+            print(f"  mx {name} failed", flush=True)
+        return {
+            "name": name,
+            "id": domain_id,
+            "mx_ok": mx_ok or bool(mx_records),
+            "mx": mx_records,
+        }
+    raise RuntimeError(f"could not create host under {base_domain}")
+
+
+def create_hosts(
+    api: DynuAPI,
+    *,
+    max_hosts: int = DEFAULT_MAX_HOSTS,
+    free_domains: list[str] | None = None,
+    upload_key: str = DEFAULT_API_KEY,
+    mx_host: str = MX_HOST,
+    mx_priority: int = MX_PRIORITY,
+) -> list[dict]:
+    limits = api.limits()
+    remaining = 0
+    for item in limits:
+        if item.get("domainType") == "ThirdLevel":
+            remaining = int(item.get("remainingCount") or 0)
+            break
+    count = min(max_hosts, remaining)
+    print(f"[hosts] remaining={remaining} create={count}", flush=True)
+    if count <= 0:
+        return []
+
+    available = set(api.toplevel())
+    domains = [d for d in (free_domains or FREE_DOMAINS) if d in available]
+    if not domains:
+        raise RuntimeError(f"none of the requested domains are available: {free_domains}")
+    print(f"[hosts] free domains in use: {domains}", flush=True)
+
+    # Spread the hosts across different base domains.
+    chosen = random.sample(domains, k=min(count, len(domains)))
+    while len(chosen) < count:
+        chosen.append(random.choice(domains))
+
+    hosts: list[dict] = []
+    for base in chosen:
+        host = create_host(api, base, mx_host, mx_priority)
+        hosts.append(host)
+        print(f"[hosts] {host['name']} mx_ok={host['mx_ok']}", flush=True)
+
+    uploaded = 0
+    for host in hosts:
+        try:
+            result = upload_domains([host["name"]], upload_key)
+            host["upload"] = result
+            if result.get("added") or result.get("duplicates"):
+                uploaded += 1
+            print(f"[upload] {host['name']} {json.dumps(result, ensure_ascii=False)}", flush=True)
+        except Exception as exc:
+            host["upload"] = {"error": str(exc)}
+            print(f"[upload] {host['name']} FAILED {exc}", flush=True)
+    print(f"[hosts] uploaded={uploaded}/{len(hosts)}", flush=True)
+    return hosts
+
+
+def save_record(path: Path, record: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _save_lock:
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+def run_one(
+    *,
+    proxy: str = PROXY,
+    headless: bool = False,
+    captcha_mode: str = "audio",
+    max_hosts: int = DEFAULT_MAX_HOSTS,
+    upload_key: str = DEFAULT_API_KEY,
+    mx_host: str = MX_HOST,
+    mx_priority: int = MX_PRIORITY,
+    out_dir: Path = Path("out"),
+) -> dict:
+    print("=" * 60, flush=True)
+    account = create_account(proxy=proxy, headless=headless, captcha_mode=captcha_mode)
+    if not account.get("verification_link"):
+        raise RuntimeError(f"no Dynu verification link: {account.get('mail_subject')}")
+    print(f"[flow] verify {account['email']}", flush=True)
+    api_key = verify_login_get_key(account, proxy=proxy, headless=True)
+    print(f"[flow] api key {api_key[:6]}...{api_key[-4:]}", flush=True)
+    api = DynuAPI(api_key, proxy=proxy)
+    hosts = create_hosts(api, max_hosts=max_hosts, upload_key=upload_key, mx_host=mx_host, mx_priority=mx_priority)
+    record = {
+        "email": account["email"],
+        "mail_token": account["mail_token"],
+        "username": account["username"],
+        "password": account["password"],
+        "api_key": api_key,
+        "verification_link": account["verification_link"],
+        "hosts": hosts,
+        "mx_host": mx_host,
+        "mx_priority": mx_priority,
+        "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+    }
+    save_record(out_dir / "accounts.jsonl", record)
+    for host in hosts:
+        save_record(out_dir / "domains.jsonl", {
+            "domain": host["name"],
+            "mx": mx_host,
+            "priority": mx_priority,
+            "email": account["email"],
+            "upload": host.get("upload"),
+        })
+    return record
+
+
+def account_complete(rec: dict, max_hosts: int) -> bool:
+    expected = min(max_hosts, DEFAULT_MAX_HOSTS)
+    hosts = rec.get("hosts") or []
+    if len(hosts) < expected:
+        return False
+    for host in hosts:
+        up = host.get("upload") or {}
+        if not (up.get("added") or up.get("duplicates")):
+            return False
+    return True
+
+
+def lane_worker(lane: int, args, out: Path) -> dict:
+    target = args.count
+    max_attempts = args.max_attempts or target * 4
+    successes = 0
+    attempts = 0
+    while successes < target and attempts < max_attempts:
+        attempts += 1
+        print(f"[w{lane}] attempt {attempts}/{max_attempts} success={successes}/{target}", flush=True)
+        try:
+            rec = run_one(
+                proxy=args.proxy,
+                headless=args.headless,
+                captcha_mode=args.captcha_mode,
+                max_hosts=args.max_per_account,
+                upload_key=args.upload_key,
+                mx_host=args.mx,
+                mx_priority=args.mx_priority,
+                out_dir=out,
+            )
+            if account_complete(rec, args.max_per_account):
+                successes += 1
+                print(f"[w{lane}] OK {rec['email']} hosts={len(rec['hosts'])} success={successes}/{target}", flush=True)
+            else:
+                print(f"[w{lane}] PARTIAL {rec['email']} hosts={len(rec['hosts'])}", flush=True)
+        except Exception as exc:
+            print(f"[w{lane}] FAILED {type(exc).__name__}: {exc}", flush=True)
+    return {"lane": lane, "successes": successes, "attempts": attempts, "target": target}
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--accounts", type=int, default=1, help="legacy serial total when --count is 0")
+    ap.add_argument("--workers", type=int, default=1, help="concurrent lanes")
+    ap.add_argument("--count", type=int, default=0, help="successful accounts per lane (0 = legacy --accounts)")
+    ap.add_argument("--max-attempts", type=int, default=0, help="attempts per lane (default count*4)")
+    ap.add_argument("--proxy", default=PROXY, help='proxy URL, "" for direct')
+    ap.add_argument("--headless", action="store_true")
+    ap.add_argument("--captcha-mode", choices=["audio", "image", "auto"], default="audio")
+    ap.add_argument("--max-per-account", type=int, default=DEFAULT_MAX_HOSTS)
+    ap.add_argument("--upload-key", default=DEFAULT_API_KEY)
+    ap.add_argument("--mx", default=MX_HOST)
+    ap.add_argument("--mx-priority", type=int, default=MX_PRIORITY)
+    ap.add_argument("--out-dir", default="out")
+    args = ap.parse_args()
+
+    out = Path(args.out_dir)
+    if args.count > 0:
+        workers = max(1, min(16, args.workers))
+        print(f"[ga] workers={workers} count={args.count} max_attempts={args.max_attempts or args.count * 4}", flush=True)
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [pool.submit(lane_worker, i + 1, args, out) for i in range(workers)]
+            results = [f.result() for f in futures]
+        successes = sum(r["successes"] for r in results)
+        target = sum(r["target"] for r in results)
+        attempts = sum(r["attempts"] for r in results)
+        print(f"\nSUMMARY workers={workers} target={target} successes={successes} attempts={attempts}", flush=True)
+        print("LANES " + json.dumps(results, ensure_ascii=False), flush=True)
+        return 0 if successes == target else 1
+
+    ok = 0
+    for i in range(1, args.accounts + 1):
+        print(f"\n### account {i}/{args.accounts}", flush=True)
+        try:
+            rec = run_one(
+                proxy=args.proxy,
+                headless=args.headless,
+                captcha_mode=args.captcha_mode,
+                max_hosts=args.max_per_account,
+                upload_key=args.upload_key,
+                mx_host=args.mx,
+                mx_priority=args.mx_priority,
+                out_dir=out,
+            )
+            ok += 1
+            print(f"### account {i} done: {rec['email']} hosts={len(rec['hosts'])}", flush=True)
+        except Exception as exc:
+            print(f"### account {i} FAILED: {type(exc).__name__}: {exc}", flush=True)
+    print(f"\nSUMMARY ok={ok}/{args.accounts}", flush=True)
+    return 0 if ok == args.accounts else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
