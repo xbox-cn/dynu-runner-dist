@@ -37,6 +37,8 @@ class UREgress:
         timeout: int = 1200,
     ) -> None:
         self.instances = max(1, min(8, instances))
+        # Start a few extra exits so duplicate UR IPs can be filtered out.
+        self.start_instances = min(8, self.instances + 2)
         self.base_port = base_port
         self.locations = locations
         self.probe_retries = max(1, probe_retries)
@@ -71,7 +73,7 @@ class UREgress:
         env.update(
             {
                 "BIN": str(binary),
-                "UR_INSTANCES": str(self.instances),
+                "UR_INSTANCES": str(self.start_instances),
                 "UR_BASE_PORT": str(self.base_port),
                 "UR_LOCATIONS": self.locations,
                 "UR_AUTO_ACCOUNTS": "1" if self.auto_accounts else "0",
@@ -80,8 +82,8 @@ class UREgress:
             }
         )
         print(
-            f"[ur] starting {self.instances} socks exits on "
-            f"127.0.0.1:{self.base_port}..{self.base_port + self.instances - 1}",
+            f"[ur] starting {self.start_instances} socks exits on "
+            f"127.0.0.1:{self.base_port}..{self.base_port + self.start_instances - 1}",
             flush=True,
         )
         return subprocess.run(
@@ -156,7 +158,8 @@ class UREgress:
             return False
 
         valid: list[dict] = []
-        for index in range(self.instances):
+        seen_ips: set[str] = set()
+        for index in range(self.start_instances):
             proxy = self._proxy(self.base_port + index)
             ip = self._exit_ip(proxy)
             if not ip:
@@ -164,15 +167,22 @@ class UREgress:
                 continue
             ok, detail = self._dynu_ok(proxy)
             print(f"[ur] {proxy} exit={ip} dynu={'OK' if ok else 'FAIL'} {detail}", flush=True)
-            if ok:
-                valid.append({"proxy": proxy, "ip": ip})
+            if not ok:
+                continue
+            if ip in seen_ips:
+                print(f"[ur] {proxy} duplicate exit {ip}, skipped", flush=True)
+                continue
+            seen_ips.add(ip)
+            valid.append({"proxy": proxy, "ip": ip})
+            if len(valid) >= self.instances:
+                break
         if not valid:
             print("[ur] no usable UR exit", flush=True)
             return False
         self.proxies = valid
         self.assign = {}
         self.failures = {}
-        print(f"[ur] usable exits={len(valid)}/{self.instances}", flush=True)
+        print(f"[ur] usable exits={len(valid)}/{self.start_instances} unique", flush=True)
         return True
 
     def proxy_for(self, wid: int | None = None) -> str:
