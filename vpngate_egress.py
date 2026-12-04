@@ -34,6 +34,7 @@ import requests
 API_URL = "https://www.vpngate.net/api/iphone/"
 WORKDIR = Path(__file__).resolve().parent.parent / "vpngate-data"
 OVPN_FILE = WORKDIR / "current.ovpn"
+AUTH_FILE = WORKDIR / "auth.txt"
 LOG_FILE = WORKDIR / "openvpn.log"
 DYNU_SIGNUP_URL = "https://www.dynu.com/en-US/ControlPanel/CreateAccount"
 
@@ -397,14 +398,15 @@ def connect(node: dict, timeout: int = 60,
     log = open(LOG_FILE, "a", encoding="utf-8", errors="replace")
     log.write(f"\n===== {node['country']} {node['ip']} {time.strftime('%H:%M:%S')} =====\n")
     log.flush()
-    # VPNGate configs are self-contained (embedded cert/key). Do NOT add
-    # --auth-user-pass: the server answers AUTH_FAILED when it is injected.
+    # VPNGate's current public relays expect the documented vpn/vpn account.
+    AUTH_FILE.write_text("vpn\nvpn\n", encoding="utf-8")
     cmd = [exe, "--config", str(ovpn), "--verb", "3",
            "--remote-cert-tls", "server",
            "--verify-x509-name", "opengw.net", "name",
            "--tls-version-min", "1.2",
            "--tls-cipher", "DEFAULT:@SECLEVEL=1",
            "--data-ciphers", "AES-256-GCM:AES-128-GCM:AES-128-CBC:AES-256-CBC",
+           "--auth-user-pass", str(AUTH_FILE),
            "--auth-nocache"]
     proc = subprocess.Popen(cmd, stdout=log, stderr=log,
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
