@@ -25,7 +25,7 @@ FREE_DOMAINS = [
     "kozow.com",
     "ooguy.com",
 ]
-MX_HOST = "mx.minecraft.fashion"
+MX_HOST = "mx.niceidc.cn"
 MX_PRIORITY = 10
 DEFAULT_MAX_HOSTS = 4
 PLACEHOLDER_IPV4 = "1.2.3.4"
