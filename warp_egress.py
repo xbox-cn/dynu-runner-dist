@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import sys
 import threading
 from pathlib import Path
 
@@ -70,7 +71,27 @@ class WarpEgress:
             self._ready.wait(timeout=self.timeout + 60)
         return self.proxy
 
-    def note_failure(self, exc: BaseException) -> None:
+    def proxy_for(self, wid: int | None = None) -> str:
+        return self.current_proxy()
+
+    def prepare(self) -> bool:
+        """Start WARP unconditionally (explicit --egress warp mode)."""
+        self._start()
+        return bool(self.proxy)
+
+    def label(self) -> str:
+        return f"WARP {self.proxy or '(starting)'}"
+
+    def close(self) -> None:
+        if sys.platform == "win32":
+            subprocess.run(
+                ["taskkill", "/F", "/IM", "xehn.exe", "/T"],
+                capture_output=True,
+                text=True,
+                errors="replace",
+            )
+
+    def note_failure(self, exc: BaseException, wid: int | None = None) -> None:
         """Switch to WARP when a lane reports an IP-level rate limit."""
         if self._ready.is_set() or self._failed:
             return
