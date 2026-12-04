@@ -95,10 +95,24 @@ def open_signup(page) -> None:
         except Exception as exc:
             last = f"{type(exc).__name__}: {exc}"
             print(f"[signup] page retry {attempt}/5: {last}; url={page.url}", flush=True)
+            title = ""
             try:
-                print("[signup] title:", page.title(), flush=True)
+                title = page.title()
+                print("[signup] title:", title, flush=True)
             except Exception:
                 pass
+            if "login" in (title or "").lower():
+                raise RuntimeError(f"signup page blocked: {title}") from exc
+            if attempt >= 2 and any(
+                marker in last.upper()
+                for marker in (
+                    "ERR_CONNECTION_TIMED_OUT",
+                    "ERR_CONNECTION_CLOSED",
+                    "ERR_CONNECTION_RESET",
+                    "ERR_TUNNEL_CONNECTION_FAILED",
+                )
+            ):
+                raise RuntimeError("signup page unavailable: " + last) from exc
             page.wait_for_timeout(3000 + attempt * 2000)
     raise RuntimeError("signup page unavailable: " + last)
 
