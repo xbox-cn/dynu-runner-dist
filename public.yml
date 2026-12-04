@@ -28,9 +28,9 @@ on:
         required: false
         default: "4"
       warp:
-        description: "WARP 出口: 1=开 0=直连"
+        description: "WARP 出口: auto=本机优先,限流后切WARP / 1=全程WARP / 0=直连"
         required: false
-        default: "1"
+        default: "auto"
       warp_core:
         description: "WARP 协议: awg / masque-h2 / wg / masque"
         required: false
@@ -187,12 +187,16 @@ jobs:
           INPUT_PROXY: ${{ inputs.proxy }}
           INPUT_MAX_PER_ACCOUNT: ${{ inputs.max_per_account }}
         run: |
+          $extra = @()
           if ($env:INPUT_WARP -eq "1") {
             & ./scripts/setup_egress.ps1 -Core $env:INPUT_WARP_CORE -Port 7890
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $proxy = "http://127.0.0.1:7890"
+          } elseif ($env:INPUT_WARP -eq "0") {
+            $proxy = ""
           } else {
             $proxy = ""
+            $extra = @("--warp-fallback", "--warp-core", $env:INPUT_WARP_CORE, "--warp-port", "7890")
           }
           $cliArgs = @(
             "dynu_flow.py",
@@ -204,6 +208,7 @@ jobs:
             "--headless",
             "--out-dir", "out"
           )
+          $cliArgs += $extra
           Write-Host "args: $($cliArgs -join ' ')"
           python @cliArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
