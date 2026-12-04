@@ -27,6 +27,14 @@ on:
         description: "每个账号最多创建的三级域名数（免费上限 4）"
         required: false
         default: "4"
+      warp:
+        description: "WARP 出口: 1=开 0=直连"
+        required: false
+        default: "1"
+      warp_core:
+        description: "WARP 协议: awg / masque-h2 / wg / masque"
+        required: false
+        default: "awg"
 
 permissions:
   contents: read
@@ -160,22 +168,38 @@ jobs:
             C:\Users\runneradmin\.cache\huggingface
           key: dynu-solver-camoufox-158-whisper-base-en-v1
 
+      - name: Cache xehn
+        uses: actions/cache@v4
+        with:
+          path: code/xehn-cache
+          key: xehn-cache-v1
+
       - name: Register
         shell: pwsh
         working-directory: code
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_WARP: ${{ inputs.warp }}
+          INPUT_WARP_CORE: ${{ inputs.warp_core }}
           INPUT_WORKERS: ${{ inputs.workers }}
           INPUT_COUNT: ${{ inputs.count }}
           INPUT_CAPTCHA_MODE: ${{ inputs.captcha_mode }}
           INPUT_PROXY: ${{ inputs.proxy }}
           INPUT_MAX_PER_ACCOUNT: ${{ inputs.max_per_account }}
         run: |
+          if ($env:INPUT_WARP -eq "1") {
+            & ./scripts/setup_egress.ps1 -Core $env:INPUT_WARP_CORE -Port 7890
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $proxy = "http://127.0.0.1:7890"
+          } else {
+            $proxy = ""
+          }
           $cliArgs = @(
             "dynu_flow.py",
             "--workers", $env:INPUT_WORKERS,
             "--count", $env:INPUT_COUNT,
             "--captcha-mode", $env:INPUT_CAPTCHA_MODE,
-            "--proxy=$($env:INPUT_PROXY)",
+            "--proxy=$proxy",
             "--max-per-account=$($env:INPUT_MAX_PER_ACCOUNT)",
             "--headless",
             "--out-dir", "out"
