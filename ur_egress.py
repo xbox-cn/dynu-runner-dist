@@ -48,6 +48,7 @@ class UREgress:
         self.assign: dict[int, int] = {}
         self.failures: dict[int, int] = {}
         self._lock = threading.Lock()
+        self._rotate_lock = threading.Lock()
 
     def _bash(self) -> str:
         for candidate in (
@@ -188,27 +189,80 @@ class UREgress:
     def proxy_for(self, wid: int | None = None) -> str:
         if not self.proxies:
             return ""
-        index = 0 if wid is None else wid % len(self.proxies)
+        if wid is None:
+            index = 0
+        else:
+            index = self.assign.get(wid, wid % len(self.proxies))
         return self.proxies[index]["proxy"]
 
     def current_proxy(self) -> str:
         return self.proxy_for(0)
+
+    def _run_rotate(self, port: int, slot: int) -> subprocess.CompletedProcess:
+        script = ROOT / "scripts" / "ur_socks.sh"
+        binary = ROOT / "ur-socks.exe"
+        env = os.environ.copy()
+        env.update(
+            {
+                "BIN": str(binary),
+                "UR_INSTANCES": str(self.start_instances),
+                "UR_BASE_PORT": str(self.base_port),
+                "UR_LOCATIONS": self.locations,
+                "UR_AUTO_ACCOUNTS": "1" if self.auto_accounts else "0",
+                "UR_PROBE": "0",
+                "UR_PROBE_RETRIES": str(self.probe_retries),
+            }
+        )
+        return subprocess.run(
+            [self._bash(), str(script), "rotate", str(port), str(slot)],
+            cwd=str(ROOT),
+            env=env,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=300,
+        )
+
+    def _rotate_lane(self, wid: int) -> bool:
+        idx = self.assign.get(wid, wid % len(self.proxies))
+        proxy = self.proxies[idx]["proxy"]
+        port = int(proxy.rsplit(":", 1)[1])
+        with self._rotate_lock:
+            print(f"[ur] lane {wid} rate-limited -> rotate port {port}", flush=True)
+            try:
+                result = self._run_rotate(port, wid)
+            except Exception as exc:
+                print(f"[ur] rotate port {port} failed: {type(exc).__name__}: {exc}", flush=True)
+                return False
+            tail = ((result.stdout or "") + "\n" + (result.stderr or "")).strip().splitlines()
+            for line in tail[-8:]:
+                print(f"[ur] {line}", flush=True)
+            if result.returncode != 0:
+                print(f"[ur] rotate port {port} exit={result.returncode}", flush=True)
+                return False
+            ip = self._exit_ip(proxy)
+            ok, detail = self._dynu_ok(proxy)
+            print(f"[ur] rotate port {port} exit={ip or '?'} dynu={'OK' if ok else 'FAIL'} {detail}", flush=True)
+            if ip and ok:
+                self.proxies[idx] = {"proxy": proxy, "ip": ip}
+                return True
+            return False
 
     def note_failure(self, exc: BaseException, wid: int | None = None) -> None:
         from warp_egress import needs_warp
 
         if not needs_warp(exc) or wid is None or not self.proxies:
             return
+        print(f"[ur] lane {wid} egress failure: {str(exc)[:180]}", flush=True)
+        if self._rotate_lane(wid):
+            return
+        # Rotation failed: move this lane to another already-validated exit.
         with self._lock:
-            count = self.failures.get(wid, 0) + 1
-            self.failures[wid] = count
-            print(f"[ur] lane {wid} failure {count}/3: {str(exc)[:160]}", flush=True)
-            if count < 3 or len(self.proxies) < 2:
+            if len(self.proxies) < 2:
                 return
-            self.failures[wid] = 0
             idx = self.assign.get(wid, wid % len(self.proxies))
             self.assign[wid] = (idx + 1) % len(self.proxies)
-        print(f"[ur] lane {wid} -> {self.proxy_for(wid)}", flush=True)
+        print(f"[ur] lane {wid} fallback -> {self.proxy_for(wid)}", flush=True)
 
     def close(self) -> None:
         if sys.platform == "win32":
