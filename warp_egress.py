@@ -12,7 +12,8 @@ import subprocess
 import threading
 from pathlib import Path
 
-RATE_LIMIT_HINTS = (
+SWITCH_HINTS = (
+    # Google audio / generic HTTP throttling
     "rate limited",
     "rate-limited",
     "ratelimit",
@@ -20,12 +21,25 @@ RATE_LIMIT_HINTS = (
     "429",
     "quota exceeded",
     "try again later",
+    # Dynu serving the login page instead of the signup form, or refusing the
+    # signup/login request from the current egress.
+    "signup page unavailable",
+    "signup page blocked",
+    "dynu login failed",
+    "login | user control panel",
+    # Playwright/Chrome network failures that appear when the egress is filtered.
+    "net::err_connection",
+    "err_connection_timed_out",
+    "err_connection_closed",
+    "err_connection_reset",
+    "err_tunnel_connection_failed",
+    "err_proxy_connection_failed",
 )
 
 
-def is_rate_limit(exc: BaseException) -> bool:
+def needs_warp(exc: BaseException) -> bool:
     msg = str(exc).lower()
-    return any(hint in msg for hint in RATE_LIMIT_HINTS)
+    return any(hint in msg for hint in SWITCH_HINTS)
 
 
 class WarpEgress:
@@ -60,7 +74,7 @@ class WarpEgress:
         """Switch to WARP when a lane reports an IP-level rate limit."""
         if self._ready.is_set() or self._failed:
             return
-        if not is_rate_limit(exc):
+        if not needs_warp(exc):
             return
         self._start()
 
@@ -69,7 +83,7 @@ class WarpEgress:
             if self._started or self._failed:
                 return
             self._started = True
-        print(f"[warp] rate limit detected; starting WARP egress core={self.core}", flush=True)
+        print(f"[warp] local egress throttled/blocked; starting WARP egress core={self.core}", flush=True)
         try:
             if not self.script.is_file():
                 raise RuntimeError(f"missing setup script: {self.script}")
