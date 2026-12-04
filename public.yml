@@ -193,10 +193,12 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $proxy = "http://127.0.0.1:7890"
           } elseif ($env:INPUT_WARP -eq "0") {
-            $proxy = ""
+            $proxy = $env:INPUT_PROXY
           } else {
-            $proxy = ""
-            $extra = @("--warp-fallback", "--warp-core", $env:INPUT_WARP_CORE, "--warp-port", "7890")
+            $proxy = $env:INPUT_PROXY
+            if (-not $proxy) {
+              $extra = @("--warp-fallback", "--warp-core", $env:INPUT_WARP_CORE, "--warp-port", "7890")
+            }
           }
           $cliArgs = @(
             "dynu_flow.py",
