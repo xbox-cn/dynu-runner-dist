@@ -14,6 +14,8 @@ from pathlib import Path
 from dynu_api import DynuAPI, DynuAPIError
 from signup import create_account, verify_login_get_key
 from upload import DEFAULT_API_KEY, upload_domains
+from ur_egress import UREgress
+from vpngate_egress import VpngateEgress
 from warp_egress import WarpEgress
 
 PROXY = "http://127.0.0.1:7897"
@@ -196,14 +198,14 @@ def account_complete(rec: dict, max_hosts: int) -> bool:
     return True
 
 
-def lane_worker(lane: int, args, out: Path, egress: WarpEgress | None = None) -> dict:
+def lane_worker(lane: int, args, out: Path, egress=None) -> dict:
     target = args.count
     max_attempts = args.max_attempts or target * 4
     successes = 0
     attempts = 0
     while successes < target and attempts < max_attempts:
         attempts += 1
-        proxy = egress.current_proxy() if egress else args.proxy
+        proxy = egress.proxy_for(lane) if egress else args.proxy
         print(f"[w{lane}] attempt {attempts}/{max_attempts} success={successes}/{target} proxy={proxy or 'direct'}", flush=True)
         if args.account_delay > 0:
             time.sleep(random.uniform(0, args.account_delay))
@@ -226,7 +228,7 @@ def lane_worker(lane: int, args, out: Path, egress: WarpEgress | None = None) ->
         except Exception as exc:
             print(f"[w{lane}] FAILED {type(exc).__name__}: {exc}", flush=True)
             if egress:
-                egress.note_failure(exc)
+                egress.note_failure(exc, lane)
     return {"lane": lane, "successes": successes, "attempts": attempts, "target": target}
 
 
@@ -239,10 +241,21 @@ def main() -> int:
     ap.add_argument("--solver-cooldown", type=float, default=0.0, help="0 = concurrent; >0 serializes solves with cooldown")
     ap.add_argument("--account-delay", type=float, default=0.0, help="max random delay before each account attempt")
     ap.add_argument("--proxy", default=PROXY, help='proxy URL, "" for direct')
+    ap.add_argument("--egress", choices=["auto", "warp", "vpngate", "ur", "direct"], default="auto", help="auto=local-first/WARP; warp=WARP; vpngate=OpenVPN; ur=URnetwork SOCKS5; direct")
     ap.add_argument("--warp-fallback", action="store_true", help="start on the local IP; switch to WARP after the first rate limit")
     ap.add_argument("--warp-core", default="awg", help="WARP protocol chain start: awg / masque-h2 / wg / masque")
     ap.add_argument("--warp-port", type=int, default=7890, help="local mixed-port for the fallback WARP egress")
     ap.add_argument("--warp-script", default="scripts/setup_egress.ps1", help="path to setup_egress.ps1")
+    ap.add_argument("--vpngate-nodes", type=int, default=100, help="VPNGate nodes to fetch")
+    ap.add_argument("--vpngate-countries", default="", help="VPNGate country whitelist, comma separated")
+    ap.add_argument("--vpngate-min-valid", type=int, default=1)
+    ap.add_argument("--vpngate-validate-max", type=int, default=6)
+    ap.add_argument("--vpngate-timeout", type=int, default=45)
+    ap.add_argument("--vpngate-pool-rounds", type=int, default=2)
+    ap.add_argument("--ur-instances", type=int, default=3)
+    ap.add_argument("--ur-base-port", type=int, default=9101)
+    ap.add_argument("--ur-locations", default="United States,Germany,United Kingdom,Canada,France,Netherlands,Japan,Singapore")
+    ap.add_argument("--ur-probe-retries", type=int, default=2)
     ap.add_argument("--headless", action="store_true")
     ap.add_argument("--captcha-mode", choices=["audio", "image", "auto"], default="audio")
     ap.add_argument("--max-per-account", type=int, default=DEFAULT_MAX_HOSTS)
@@ -254,47 +267,83 @@ def main() -> int:
 
     os.environ["DYNU_SOLVER_COOLDOWN"] = str(args.solver_cooldown)
     out = Path(args.out_dir)
-    egress = None
-    if args.warp_fallback and not args.proxy:
-        egress = WarpEgress(core=args.warp_core, port=args.warp_port, script=args.warp_script)
-    elif args.warp_fallback:
-        print("[warp] explicit --proxy set; WARP fallback disabled", flush=True)
-    if args.count > 0:
-        workers = max(1, min(16, args.workers))
-        print(f"[ga] workers={workers} count={args.count} max_attempts={args.max_attempts or args.count * 4} egress={'local-first+warp' if egress else (args.proxy or 'direct')}", flush=True)
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = [pool.submit(lane_worker, i + 1, args, out, egress) for i in range(workers)]
-            results = [f.result() for f in futures]
-        successes = sum(r["successes"] for r in results)
-        target = sum(r["target"] for r in results)
-        attempts = sum(r["attempts"] for r in results)
-        print(f"\nSUMMARY workers={workers} target={target} successes={successes} attempts={attempts}", flush=True)
-        print("LANES " + json.dumps(results, ensure_ascii=False), flush=True)
-        return 0 if successes == target else 1
+    if args.egress == "direct":
+        args.proxy = ""
 
-    ok = 0
-    for i in range(1, args.accounts + 1):
-        print(f"\n### account {i}/{args.accounts}", flush=True)
-        proxy = egress.current_proxy() if egress else args.proxy
-        try:
-            rec = run_one(
-                proxy=proxy,
-                headless=args.headless,
-                captcha_mode=args.captcha_mode,
-                max_hosts=args.max_per_account,
-                upload_key=args.upload_key,
-                mx_host=args.mx,
-                mx_priority=args.mx_priority,
-                out_dir=out,
-            )
-            ok += 1
-            print(f"### account {i} done: {rec['email']} hosts={len(rec['hosts'])}", flush=True)
-        except Exception as exc:
-            print(f"### account {i} FAILED: {type(exc).__name__}: {exc}", flush=True)
-            if egress:
-                egress.note_failure(exc)
-    print(f"\nSUMMARY ok={ok}/{args.accounts}", flush=True)
-    return 0 if ok == args.accounts else 1
+    egress = None
+    need_prepare = False
+    if args.egress == "vpngate":
+        egress = VpngateEgress(
+            nodes=args.vpngate_nodes,
+            countries=args.vpngate_countries,
+            min_valid=args.vpngate_min_valid,
+            max_validate=args.vpngate_validate_max,
+            timeout=args.vpngate_timeout,
+            pool_rounds=args.vpngate_pool_rounds,
+        )
+        need_prepare = True
+    elif args.egress == "ur":
+        egress = UREgress(
+            instances=args.ur_instances,
+            base_port=args.ur_base_port,
+            locations=args.ur_locations,
+            probe_retries=args.ur_probe_retries,
+        )
+        need_prepare = True
+    elif args.egress == "warp" and not args.proxy:
+        egress = WarpEgress(core=args.warp_core, port=args.warp_port, script=args.warp_script)
+        need_prepare = True
+    elif args.egress == "auto" and args.warp_fallback and not args.proxy:
+        egress = WarpEgress(core=args.warp_core, port=args.warp_port, script=args.warp_script)
+    elif args.warp_fallback and args.proxy:
+        print("[warp] explicit --proxy set; WARP fallback disabled", flush=True)
+
+    if need_prepare and egress is not None:
+        if not egress.prepare():
+            print(f"[egress] {args.egress} prepare failed", flush=True)
+            return 2
+
+    try:
+        if args.count > 0:
+            workers = max(1, min(16, args.workers))
+            label = egress.label() if egress else (args.proxy or "direct")
+            print(f"[ga] workers={workers} count={args.count} max_attempts={args.max_attempts or args.count * 4} egress={label}", flush=True)
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futures = [pool.submit(lane_worker, i + 1, args, out, egress) for i in range(workers)]
+                results = [f.result() for f in futures]
+            successes = sum(r["successes"] for r in results)
+            target = sum(r["target"] for r in results)
+            attempts = sum(r["attempts"] for r in results)
+            print(f"\nSUMMARY workers={workers} target={target} successes={successes} attempts={attempts}", flush=True)
+            print("LANES " + json.dumps(results, ensure_ascii=False), flush=True)
+            return 0 if successes == target else 1
+
+        ok = 0
+        for i in range(1, args.accounts + 1):
+            print(f"\n### account {i}/{args.accounts}", flush=True)
+            proxy = egress.proxy_for(0) if egress else args.proxy
+            try:
+                rec = run_one(
+                    proxy=proxy,
+                    headless=args.headless,
+                    captcha_mode=args.captcha_mode,
+                    max_hosts=args.max_per_account,
+                    upload_key=args.upload_key,
+                    mx_host=args.mx,
+                    mx_priority=args.mx_priority,
+                    out_dir=out,
+                )
+                ok += 1
+                print(f"### account {i} done: {rec['email']} hosts={len(rec['hosts'])}", flush=True)
+            except Exception as exc:
+                print(f"### account {i} FAILED: {type(exc).__name__}: {exc}", flush=True)
+                if egress:
+                    egress.note_failure(exc, 0)
+        print(f"\nSUMMARY ok={ok}/{args.accounts}", flush=True)
+        return 0 if ok == args.accounts else 1
+    finally:
+        if egress is not None:
+            egress.close()
 
 
 if __name__ == "__main__":
