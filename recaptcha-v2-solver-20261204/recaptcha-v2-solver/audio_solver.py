@@ -18,6 +18,8 @@ import random
 import argparse
 from typing import Optional
 
+import requests
+
 from playwright.sync_api import Page
 
 from v2_solver import RecaptchaSolver, HTML_TEMPLATE, PROXY
@@ -123,6 +125,29 @@ class AudioSolver(RecaptchaSolver):
             time.sleep(4)
         time.sleep(random.uniform(0.6, 1.5))
 
+    @staticmethod
+    def _audio_bytes(page: Page, href: str) -> bytes:
+        """Try a direct fetch first; SOCKS exits often stall or return 0 bytes.
+
+        Fetching the mp3 outside the tunnel does not affect the page session
+        that will submit the solved token.
+        """
+        try:
+            cookies = {c["name"]: c["value"] for c in page.context.cookies()}
+            ua = page.evaluate("navigator.userAgent")
+            response = requests.get(
+                href,
+                timeout=25,
+                headers={"User-Agent": ua},
+                cookies=cookies,
+                proxies={"http": None, "https": None},
+            )
+            if response.ok and len(response.content) > 1000:
+                return response.content
+        except Exception:
+            pass
+        return page.request.get(href).body()
+
     def _solve_audio(self, page: Page, timeout: int) -> str:
         start = time.time()
         page.wait_for_selector("iframe[title='reCAPTCHA']", timeout=30000)
@@ -196,9 +221,8 @@ class AudioSolver(RecaptchaSolver):
             last_href = href
             print(f"   ⬇️ 下载音频: {href[:90]}...")
 
-            # 用同一浏览器会话请求 (带 cookie / 走同一代理)
-            resp = page.request.get(href)
-            mp3 = resp.body()
+            # Prefer direct; fall back to the page's proxied request.
+            mp3 = self._audio_bytes(page, href)
             path = os.path.join(AUDIO_DIR, f"audio_{attempt}.mp3")
             with open(path, "wb") as f:
                 f.write(mp3)
