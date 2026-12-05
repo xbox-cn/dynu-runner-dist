@@ -120,9 +120,51 @@ jobs:
             C:\Users\runneradmin\.cache\huggingface
           key: dynu-solver-camoufox-158-whisper-base-en-v1
 
+  build_ur:
+    name: Build ur-socks
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Pull public code
+        uses: actions/checkout@v4
+        with:
+          repository: xbox-cn/dynu-runner-dist
+          ref: main
+          path: code
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "stable"
+          check-latest: true
+
+      - name: Cache UR source
+        uses: actions/cache@v4
+        with:
+          path: code/ur-build
+          key: ur-build-${{ runner.os }}-v1
+
+      - name: Build ur-socks.exe
+        working-directory: code
+        env:
+          BUILD_DIR: ${{ github.workspace }}/code/ur-build
+          BIN: ${{ github.workspace }}/code/ur-socks.exe
+          GOOS: windows
+          GOARCH: amd64
+        run: |
+          chmod +x scripts/ur_socks.sh
+          ./scripts/ur_socks.sh build
+
+      - name: Upload ur-socks
+        uses: actions/upload-artifact@v4
+        with:
+          name: ur-socks
+          path: code/ur-socks.exe
+          retention-days: 1
+
   register:
     name: "Dynu register ${{ matrix.idx }}"
-    needs: [prepare, solver]
+    needs: [prepare, solver, build_ur]
     runs-on: windows-latest
     timeout-minutes: 350
     strategy:
@@ -135,6 +177,12 @@ jobs:
         with:
           repository: xbox-cn/dynu-runner-dist
           ref: main
+          path: code
+
+      - name: Download ur-socks
+        uses: actions/download-artifact@v4
+        with:
+          name: ur-socks
           path: code
 
       - uses: actions/setup-python@v5
@@ -174,6 +222,23 @@ jobs:
           path: code/xehn-cache
           key: xehn-cache-v1
 
+      - name: Prepare fpgen model (direct)
+        shell: pwsh
+        run: |
+          Remove-Item Env:HTTP_PROXY -ErrorAction SilentlyContinue
+          Remove-Item Env:HTTPS_PROXY -ErrorAction SilentlyContinue
+          Remove-Item Env:ALL_PROXY -ErrorAction SilentlyContinue
+          python -c "import fpgen; print('fpgen model ready')"
+
+      - name: Install OpenVPN
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $exe = 'C:/Program Files/OpenVPN/bin/openvpn.exe'
+          if (Test-Path $exe) { Write-Host "openvpn already installed"; exit 0 }
+          choco install openvpn --no-progress -y
+          if (-not (Test-Path $exe)) { Write-Warning "openvpn install failed; VPNGate will be skipped" }
+
       - name: Register
         shell: pwsh
         working-directory: code
@@ -197,7 +262,7 @@ jobs:
           } else {
             $proxy = $env:INPUT_PROXY
             if (-not $proxy) {
-              $extra = @("--warp-fallback", "--warp-core", $env:INPUT_WARP_CORE, "--warp-port", "7890")
+              $extra = @("--egress", "chain", "--warp-core", $env:INPUT_WARP_CORE, "--warp-port", "7890")
             }
           }
           $cliArgs = @(
