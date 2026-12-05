@@ -45,6 +45,7 @@ DEFAULT_BYPASS_HOSTS = [
     "raw.githubusercontent.com", "pypi.org", "files.pythonhosted.org",
     "huggingface.co", "cdn-lfs.huggingface.co",
     "mail.niceidc.cn", "minecraft.lc",
+    "mail.minecraft.fashion", "jsip.us",
     "www.dynu.com", "dynu.com", "api.ipify.org", "api.ip.sb",
 ]
 
