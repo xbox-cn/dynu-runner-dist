@@ -1,4 +1,4 @@
-"""Temporary mailbox via mail.niceidc.cn (minecraft.lc)."""
+"""Temporary mailbox via mail.minecraft.fashion (jsip.us)."""
 from __future__ import annotations
 
 import random
@@ -14,7 +14,7 @@ class MailError(RuntimeError):
 
 
 class TempMail:
-    def __init__(self, base: str = "https://mail.niceidc.cn/api/v1", domain: str = "minecraft.lc", timeout: float = 20.0):
+    def __init__(self, base: str = "https://mail.minecraft.fashion/api/v1", domain: str = "jsip.us", timeout: float = 20.0):
         self.base = base.rstrip("/")
         self.domain = domain
         self.timeout = timeout
