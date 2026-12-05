@@ -6,11 +6,10 @@ import random
 import re
 import string
 import time
-from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
-from captcha_v2 import DYNU_SIGNUP_URL, DYNU_SITEKEY, solve_v2
+from captcha_v2 import DYNU_SIGNUP_URL, submit_signup
 from mailbox import TempMail
 
 CHROME = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
@@ -123,60 +122,26 @@ def create_account(proxy: str = PROXY, headless: bool = False, captcha_mode: str
     acct = make_account()
     print(f"[signup] email={email} user={acct['username']}", flush=True)
 
-    cap = solve_v2(
-        sitekey=DYNU_SITEKEY,
-        url=DYNU_SIGNUP_URL,
-        mode=captcha_mode,
+    cap = submit_signup(
+        email=email,
+        first=acct["first"],
+        last=acct["last"],
+        username=acct["username"],
+        password=acct["password"],
         proxy=proxy,
         headless=False,
     )
-    print(f"[signup] captcha {cap['mode']} {cap['elapsed']}s token={len(cap['token'])}", flush=True)
-
-    with sync_playwright() as p:
-        browser = p.chromium.launch(
-            executable_path=CHROME,
-            headless=headless,
-            proxy=_playwright_proxy(proxy),
-            ignore_default_args=["--enable-automation", "--enable-unsafe-swiftshader"],
-            args=["--disable-blink-features=AutomationControlled", "--no-first-run", "--no-default-browser-check"],
-        )
-        page = browser.new_page()
-        page.set_default_timeout(45000)
-        open_signup(page)
-        page.wait_for_timeout(1000)
-        page.locator("#Firstname").fill(acct["first"])
-        page.locator("#Lastname").fill(acct["last"])
-        page.locator("#Username").fill(acct["username"])
-        page.locator("#Password").fill(acct["password"])
-        page.locator("#ConfirmPassword").fill(acct["password"])
-        page.locator("#EmailAddress").fill(email)
-        page.locator("#ConfirmEmailAddress").fill(email)
-        page.evaluate(
-            """(t) => {
-                document.querySelectorAll('[name="g-recaptcha-response"]').forEach(el => el.value = t);
-            }""",
-            cap["token"],
-        )
-        data = page.eval_on_selector(
-            "#mainForm",
-            "f => Object.fromEntries(new FormData(f).entries())",
-        )
-        data["SubmitButton"] = "Submit"
-        data["g-recaptcha-response"] = cap["token"]
-        resp = page.request.post("https://www.dynu.com" + page.get_attribute("#mainForm", "action"), form=data)
-        print(f"[signup] POST {resp.status} {resp.url}", flush=True)
-        text = resp.text()
-        print("[signup] body", text[:1200].replace("\n", " | "), flush=True)
-        Path("dynu_signup_response.html").write_text(text, encoding="utf-8")
-        time.sleep(2)
-        browser.close()
+    print(
+        f"[signup] submit status={cap.get('status')} url={cap.get('url')}",
+        flush=True,
+    )
 
     result = {
         "email": email,
         "mail_token": mail_token,
         **acct,
-        "post_status": resp.status,
-        "post_url": resp.url,
+        "post_status": cap.get("status", 0),
+        "post_url": cap.get("url", ""),
     }
     try:
         msg = mail.wait_for("dynu", timeout=240)
