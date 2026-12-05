@@ -19,7 +19,10 @@ class TempMail:
         self.domain = domain
         self.timeout = timeout
         self.s = requests.Session()
+        # Mailbox traffic is always direct. Only the registration/browser/API
+        # path is allowed to use the selected egress proxy.
         self.s.trust_env = False
+        self.s.proxies = {}
         self.email: str | None = None
         self.token: str | None = None
 
