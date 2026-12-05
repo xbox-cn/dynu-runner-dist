@@ -156,7 +156,11 @@ def run_one(
     print("=" * 60, flush=True)
     account = create_account(proxy=proxy, headless=headless, captcha_mode=captcha_mode)
     if not account.get("verification_link"):
-        raise RuntimeError(f"no Dynu verification link: {account.get('mail_subject')}")
+        raise RuntimeError(
+            "no Dynu verification link: "
+            f"subject={account.get('mail_subject')!r} "
+            f"mail_error={account.get('mail_error')!r}"
+        )
     print(f"[flow] verify {account['email']}", flush=True)
     api_key = verify_login_get_key(account, proxy=proxy, headless=True)
     print(f"[flow] api key {api_key[:6]}...{api_key[-4:]}", flush=True)
