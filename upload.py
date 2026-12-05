@@ -27,9 +27,12 @@ def upload_domains(
     if len(normalized) > 5000:
         raise UploadError("single upload max 5000")
     last = None
+    session = requests.Session()
+    session.trust_env = False
+    session.proxies = {}
     for attempt in range(1, retries + 1):
         try:
-            r = requests.post(
+            r = session.post(
                 URL,
                 headers={
                     "X-API-Key": api_key.strip(),
