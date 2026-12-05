@@ -26,12 +26,24 @@ class TempMail:
         self.email: str | None = None
         self.token: str | None = None
 
+    def _request(self, method: str, url: str, **kwargs):
+        last = None
+        for attempt in range(1, 4):
+            try:
+                return self.s.request(method, url, timeout=self.timeout, **kwargs)
+            except requests.RequestException as exc:
+                last = exc
+                if attempt < 3:
+                    print(f"[mail] {method} {url} retry {attempt}/3: {type(exc).__name__}", flush=True)
+                    time.sleep(attempt)
+        raise MailError(f"{method} {url} failed: {type(last).__name__}: {last}") from last
+
     def create(self, prefix: str = "dynu") -> tuple[str, str]:
         name = prefix + "".join(random.choices(string.ascii_lowercase + string.digits, k=9))
-        r = self.s.post(
+        r = self._request(
+            "POST",
             f"{self.base}/addresses",
             json={"username": name, "domain": self.domain},
-            timeout=self.timeout,
         )
         if r.status_code >= 400:
             raise MailError(f"create address -> {r.status_code}: {r.text[:300]}")
@@ -42,7 +54,7 @@ class TempMail:
     def inbox(self) -> list[dict[str, Any]]:
         if not self.token:
             raise MailError("mailbox not created")
-        r = self.s.get(f"{self.base}/{self.token}/emails", timeout=self.timeout)
+        r = self._request("GET", f"{self.base}/{self.token}/emails")
         if r.status_code >= 400:
             raise MailError(f"inbox -> {r.status_code}: {r.text[:300]}")
         return r.json().get("emails", [])
@@ -50,7 +62,7 @@ class TempMail:
     def message(self, message_id: str) -> dict[str, Any]:
         if not self.token:
             raise MailError("mailbox not created")
-        r = self.s.get(f"{self.base}/{self.token}/emails/{message_id}", timeout=self.timeout)
+        r = self._request("GET", f"{self.base}/{self.token}/emails/{message_id}")
         if r.status_code >= 400:
             raise MailError(f"message -> {r.status_code}: {r.text[:300]}")
         return r.json()
