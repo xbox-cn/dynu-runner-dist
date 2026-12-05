@@ -103,6 +103,95 @@ def _solve_once(
     return payload
 
 
+def _solver_python() -> Path:
+    py = Path(
+        os.environ.get("V2_PYTHON")
+        or (DEFAULT_VENV_PY if DEFAULT_VENV_PY.is_file() else sys.executable)
+    )
+    if not py.is_file():
+        raise SolverError(f"solver python missing: {py}")
+    return py
+
+
+def _solver_env(proxy: str | None) -> dict:
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUNBUFFERED"] = "1"
+    if proxy:
+        env["HTTP_PROXY"] = proxy
+        env["HTTPS_PROXY"] = proxy
+        env["V2_PROXY"] = proxy
+        no_proxy = (
+            "github.com,api.github.com,objects.githubusercontent.com,"
+            "release-assets.githubusercontent.com,huggingface.co,"
+            "cdn-lfs.huggingface.co"
+        )
+        env["NO_PROXY"] = no_proxy
+        env["no_proxy"] = no_proxy
+    return env
+
+
+def submit_signup(
+    *,
+    email: str,
+    first: str,
+    last: str,
+    username: str,
+    password: str,
+    proxy: str | None = None,
+    headless: bool = False,
+    timeout: int = 300,
+) -> dict:
+    """Solve reCAPTCHA and submit Dynu's form in one Camoufox context."""
+    py = _solver_python()
+    with tempfile.TemporaryDirectory(prefix="dynu-signup-") as work:
+        payload_path = Path(work) / "payload.json"
+        payload_path.write_text(
+            json.dumps(
+                {
+                    "email": email,
+                    "first": first,
+                    "last": last,
+                    "username": username,
+                    "password": password,
+                }
+            ),
+            encoding="utf-8",
+        )
+        cmd = [
+            str(py),
+            str(SOLVER_DIR / "dynu_signup.py"),
+            "--payload", str(payload_path),
+            "--proxy", proxy or "",
+            "--timeout", str(timeout),
+        ]
+        if headless:
+            cmd.append("--headless")
+        result = subprocess.run(
+            cmd,
+            cwd=work,
+            env=_solver_env(proxy),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout + 240,
+        )
+    lines = [line.strip() for line in result.stdout.splitlines() if line.strip().startswith("{")]
+    if not lines:
+        raise SolverError(
+            f"signup solver produced no JSON (rc={result.returncode}): "
+            f"{(result.stdout or result.stderr)[-1600:]}"
+        )
+    try:
+        payload = json.loads(lines[-1])
+    except json.JSONDecodeError as exc:
+        raise SolverError(f"signup solver JSON invalid: {exc}: {lines[-1][:500]}") from exc
+    if not payload.get("success"):
+        raise SolverError(f"Dynu signup failed: {payload.get('error') or payload}")
+    return payload
+
+
 def _run_with_retry(
     sitekey: str,
     url: str,
