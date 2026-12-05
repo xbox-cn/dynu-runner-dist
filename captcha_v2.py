@@ -65,6 +65,15 @@ def _solve_once(
         env["HTTP_PROXY"] = proxy
         env["HTTPS_PROXY"] = proxy
         env["V2_PROXY"] = proxy
+        # Model/fingerprint downloads are not registration traffic: keep them
+        # direct so a SOCKS/HTTP egress cannot break solver initialization.
+        no_proxy = (
+            "github.com,api.github.com,objects.githubusercontent.com,"
+            "release-assets.githubusercontent.com,huggingface.co,"
+            "cdn-lfs.huggingface.co"
+        )
+        env["NO_PROXY"] = no_proxy
+        env["no_proxy"] = no_proxy
     weights = SOLVER_DIR / "yolo26x.pt"
     if weights.is_file():
         env.setdefault("V2_YOLO_WEIGHTS", str(weights))
