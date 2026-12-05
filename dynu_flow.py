@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from dynu_api import DynuAPI, DynuAPIError
+from egress_chain import EgressChain
 from signup import create_account, verify_login_get_key
 from upload import DEFAULT_API_KEY, upload_domains
 from ur_egress import UREgress
@@ -245,7 +246,7 @@ def main() -> int:
     ap.add_argument("--solver-cooldown", type=float, default=0.0, help="0 = concurrent; >0 serializes solves with cooldown")
     ap.add_argument("--account-delay", type=float, default=0.0, help="max random delay before each account attempt")
     ap.add_argument("--proxy", default=PROXY, help='proxy URL, "" for direct')
-    ap.add_argument("--egress", choices=["auto", "warp", "vpngate", "ur", "direct"], default="auto", help="auto=local-first/WARP; warp=WARP; vpngate=OpenVPN; ur=URnetwork SOCKS5; direct")
+    ap.add_argument("--egress", choices=["auto", "chain", "warp", "vpngate", "ur", "direct"], default="auto", help="auto=local-first/WARP; chain=direct->WARP->VPNGate->UR; warp=WARP; vpngate=OpenVPN; ur=URnetwork SOCKS5; direct")
     ap.add_argument("--warp-fallback", action="store_true", help="start on the local IP; switch to WARP after the first rate limit")
     ap.add_argument("--warp-core", default="awg", help="WARP protocol chain start: awg / masque-h2 / wg / masque")
     ap.add_argument("--warp-port", type=int, default=7890, help="local mixed-port for the fallback WARP egress")
@@ -276,7 +277,22 @@ def main() -> int:
 
     egress = None
     need_prepare = False
-    if args.egress == "vpngate":
+    if args.egress == "chain":
+        egress = EgressChain(
+            warp_core=args.warp_core,
+            warp_port=args.warp_port,
+            warp_script=args.warp_script,
+            vpngate_nodes=args.vpngate_nodes,
+            vpngate_countries=args.vpngate_countries,
+            vpngate_validate_max=args.vpngate_validate_max,
+            vpngate_pool_rounds=args.vpngate_pool_rounds,
+            ur_instances=args.ur_instances,
+            ur_base_port=args.ur_base_port,
+            ur_locations=args.ur_locations,
+            ur_probe_retries=args.ur_probe_retries,
+        )
+        need_prepare = True
+    elif args.egress == "vpngate":
         egress = VpngateEgress(
             nodes=args.vpngate_nodes,
             countries=args.vpngate_countries,
