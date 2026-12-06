@@ -35,6 +35,10 @@ SWITCH_HINTS = (
     "err_connection_reset",
     "err_tunnel_connection_failed",
     "err_proxy_connection_failed",
+    # Solver page/action failures that also indicate an unhealthy egress.
+    "timeouterror",
+    "invalid data",
+    "api requestcontext",
 )
 
 
