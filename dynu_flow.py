@@ -210,10 +210,11 @@ def lane_worker(lane: int, args, out: Path, egress=None) -> dict:
     attempts = 0
     while successes < target and attempts < max_attempts:
         attempts += 1
-        proxy = egress.proxy_for(lane) if egress else args.proxy
+        proxy = egress.begin_attempt(lane) if egress else args.proxy
         print(f"[w{lane}] attempt {attempts}/{max_attempts} success={successes}/{target} proxy={proxy or 'direct'}", flush=True)
         if args.account_delay > 0:
             time.sleep(random.uniform(0, args.account_delay))
+        failed = None
         try:
             rec = run_one(
                 proxy=proxy,
@@ -231,9 +232,13 @@ def lane_worker(lane: int, args, out: Path, egress=None) -> dict:
             else:
                 print(f"[w{lane}] PARTIAL {rec['email']} hosts={len(rec['hosts'])}", flush=True)
         except Exception as exc:
+            failed = exc
             print(f"[w{lane}] FAILED {type(exc).__name__}: {exc}", flush=True)
+        finally:
             if egress:
-                egress.note_failure(exc, lane)
+                egress.end_attempt(lane)
+        if failed is not None and egress:
+            egress.note_failure(failed, lane)
     return {"lane": lane, "successes": successes, "attempts": attempts, "target": target}
 
 
