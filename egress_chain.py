@@ -43,6 +43,7 @@ class EgressChain:
         self.ur = None
         self.switching = False
         self.exhausted = False
+        self.active: set[int] = set()
         self._lock = threading.RLock()
         self._ready = threading.Event()
         self._ready.set()
@@ -66,13 +67,29 @@ class EgressChain:
         if self.switching:
             self._ready.wait(timeout=900)
 
-    def proxy_for(self, wid: int | None = None) -> str:
-        self._wait()
+    def _proxy_locked(self, wid: int | None = None) -> str:
         if self.mode == "ur" and self.ur is not None:
             return self.ur.proxy_for(wid)
         if self.mode == "warp" and self.warp is not None:
             return self.warp.proxy_for(wid)
         return ""
+
+    def begin_attempt(self, wid: int) -> str:
+        while True:
+            self._ready.wait(timeout=900)
+            with self._lock:
+                if not self.switching:
+                    self.active.add(wid)
+                    return self._proxy_locked(wid)
+            time.sleep(0.2)
+
+    def end_attempt(self, wid: int) -> None:
+        with self._lock:
+            self.active.discard(wid)
+
+    def proxy_for(self, wid: int | None = None) -> str:
+        self._wait()
+        return self._proxy_locked(wid)
 
     def current_proxy(self) -> str:
         return self.proxy_for(0)
@@ -94,6 +111,20 @@ class EgressChain:
             self.switching = True
             self._ready.clear()
         try:
+            # Let in-flight registrations finish on the current egress before
+            # tearing it down. A lane that has already submitted the signup
+            # may still be waiting for mail / creating hosts.
+            deadline = time.time() + 420
+            while True:
+                with self._lock:
+                    remaining = set(self.active)
+                if not remaining:
+                    break
+                if time.time() >= deadline:
+                    print(f"[chain] switch wait timeout; active lanes={sorted(remaining)}", flush=True)
+                    break
+                time.sleep(0.5)
+            print(f"[chain] active lanes drained; switching to {target}", flush=True)
             self._advance(target)
         finally:
             self.switching = False
