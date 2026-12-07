@@ -6,8 +6,8 @@ from typing import Iterable
 
 import requests
 
-URL = "https://mail.niceidc.cn/api/v1/short/domains"
-DEFAULT_API_KEY = "tms_qTMn4BtWiLYvCW5fAzqpeIq2gdgNmcFDbzdeGywu0hg"
+URL = "https://mail.minecraft.fashion/api/v1/short/domains"
+DEFAULT_API_KEY = "tms_rRQ_SmsInHHRdEKzRrNUbTFqmnQcdbj5GyVqZxahgL8"
 
 
 class UploadError(RuntimeError):
