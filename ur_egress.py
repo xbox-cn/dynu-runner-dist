@@ -249,9 +249,23 @@ class UREgress:
             return False
 
     def note_failure(self, exc: BaseException, wid: int | None = None) -> None:
-        from warp_egress import needs_warp
-
-        if not needs_warp(exc) or wid is None or not self.proxies:
+        msg = str(exc).lower()
+        # Rotating a UR port takes tens of seconds. Only do it for actual
+        # per-IP throttling/blocking; generic solver timeouts just retry the
+        # same exit.
+        if not any(
+            hint in msg
+            for hint in (
+                "rate limited",
+                "too many requests",
+                "429",
+                "quota exceeded",
+                "signup page blocked",
+                "dynu login failed",
+            )
+        ):
+            return
+        if wid is None or not self.proxies:
             return
         print(f"[ur] lane {wid} egress failure: {str(exc)[:180]}", flush=True)
         if self._rotate_lane(wid):
