@@ -42,6 +42,7 @@ class EgressChain:
         self.vpngate = None
         self.ur = None
         self.switching = False
+        self.exhausted = False
         self._lock = threading.RLock()
         self._ready = threading.Event()
         self._ready.set()
@@ -77,6 +78,8 @@ class EgressChain:
         return self.proxy_for(0)
 
     def note_failure(self, exc: BaseException, wid: int | None = None) -> None:
+        if self.exhausted:
+            return
         if self.mode == "ur" and self.ur is not None:
             self.ur.note_failure(exc, wid)
             return
@@ -113,6 +116,7 @@ class EgressChain:
                     return
             except Exception as exc:
                 print(f"[chain] WARP prepare failed: {type(exc).__name__}: {exc}", flush=True)
+            self.index = ORDER.index("vpngate")
             return self._advance("vpngate")
 
         if target == "vpngate":
@@ -135,6 +139,7 @@ class EgressChain:
                     return
             except Exception as exc:
                 print(f"[chain] VPNGate prepare failed: {type(exc).__name__}: {exc}", flush=True)
+            self.index = ORDER.index("ur")
             return self._advance("ur")
 
         if target == "ur":
@@ -156,10 +161,11 @@ class EgressChain:
                     return
             except Exception as exc:
                 print(f"[chain] UR prepare failed: {type(exc).__name__}: {exc}", flush=True)
+            self.exhausted = True
             self.mode = "direct"
-            self.index = 0
+            self.index = len(ORDER) - 1
             self.proxy = ""
-            print("[chain] all providers failed; staying direct", flush=True)
+            print("[chain] all providers failed; staying direct (chain exhausted)", flush=True)
 
     def label(self) -> str:
         if self.mode == "ur" and self.ur:
