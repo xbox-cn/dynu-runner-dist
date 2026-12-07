@@ -20,8 +20,8 @@ class MailError(RuntimeError):
 class TempMail:
     def __init__(
         self,
-        base: str = "https://mail.niceidc.cn/api/v1",
-        domain: str = "minecraft.lc",
+        base: str = "https://mail.minecraft.fashion/api/v1",
+        domain: str = "*.jsip.us",
         timeout: float = 20.0,
         short: bool = False,
     ):
@@ -68,16 +68,19 @@ class TempMail:
             return self.email, self.token
 
         name = prefix + "".join(random.choices(string.ascii_lowercase + string.digits, k=9))
+        domain = self.domain
+        if domain.startswith("*."):
+            domain = "".join(random.choices(string.ascii_lowercase + string.digits, k=8)) + domain[1:]
         r = self._request(
             "POST",
             f"{self.base}/addresses",
-            json={"username": name, "domain": self.domain},
+            json={"username": name, "domain": domain},
         )
         if r.status_code >= 400:
             raise MailError(f"create address -> {r.status_code}: {r.text[:300]}")
         data = r.json()
         self.email, self.token = data["email"], data["token"]
-        self.domain_name = data.get("domain") or self.domain
+        self.domain_name = data.get("domain") or self.email.split("@", 1)[-1]
         self.category = data.get("category")
         return self.email, self.token
 
