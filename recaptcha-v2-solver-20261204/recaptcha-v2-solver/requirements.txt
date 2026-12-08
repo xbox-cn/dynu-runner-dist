@@ -8,6 +8,7 @@ faster-whisper>=1.2.1
 opencv-python>=4.13.0
 pillow>=12.0
 numpy>=2.0
+httpx[socks]>=0.27
 
 # 安装后还需:
 #   python -m camoufox fetch          # 下载 Camoufox 浏览器 (走代理)
