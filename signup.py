@@ -71,6 +71,8 @@ def _generate_api_key(page) -> None:
     print("[api] generating API credential", flush=True)
     button.click()
     page.wait_for_timeout(2500)
+    if _read_api_key(page):
+        return
     confirm = page.locator(
         "button[value='Generate API Credentials'], "
         "input[value='Generate API Credentials']"
