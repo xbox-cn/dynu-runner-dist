@@ -13,7 +13,7 @@ from pathlib import Path
 
 from dynu_api import DynuAPI, DynuAPIError
 from egress_chain import EgressChain
-from signup import create_account, verify_login_get_key
+from signup import DynuPanelDown, create_account, verify_login_get_key
 from upload import DEFAULT_API_KEY, upload_domains
 from ur_egress import UREgress
 from vpngate_egress import VpngateEgress
@@ -203,12 +203,14 @@ def account_complete(rec: dict, max_hosts: int) -> bool:
     return True
 
 
-def lane_worker(lane: int, args, out: Path, egress=None) -> dict:
+def lane_worker(lane: int, args, out: Path, egress=None, stop=None) -> dict:
     target = args.count
     max_attempts = args.max_attempts or target * 4
     successes = 0
     attempts = 0
     while successes < target and attempts < max_attempts:
+        if stop is not None and stop.is_set():
+            break
         attempts += 1
         proxy = egress.begin_attempt(lane) if egress else args.proxy
         print(f"[w{lane}] attempt {attempts}/{max_attempts} success={successes}/{target} proxy={proxy or 'direct'}", flush=True)
@@ -231,6 +233,11 @@ def lane_worker(lane: int, args, out: Path, egress=None) -> dict:
                 print(f"[w{lane}] OK {rec['email']} hosts={len(rec['hosts'])} success={successes}/{target}", flush=True)
             else:
                 print(f"[w{lane}] PARTIAL {rec['email']} hosts={len(rec['hosts'])}", flush=True)
+        except DynuPanelDown as exc:
+            print(f"[w{lane}] STOP {type(exc).__name__}: {exc}", flush=True)
+            if stop is not None:
+                stop.set()
+            break
         except Exception as exc:
             failed = exc
             print(f"[w{lane}] FAILED {type(exc).__name__}: {exc}", flush=True)
@@ -333,8 +340,9 @@ def main() -> int:
             workers = max(1, min(16, args.workers))
             label = egress.label() if egress else (args.proxy or "direct")
             print(f"[ga] workers={workers} count={args.count} max_attempts={args.max_attempts or args.count * 4} egress={label}", flush=True)
+            stop = threading.Event()
             with ThreadPoolExecutor(max_workers=workers) as pool:
-                futures = [pool.submit(lane_worker, i + 1, args, out, egress) for i in range(workers)]
+                futures = [pool.submit(lane_worker, i + 1, args, out, egress, stop) for i in range(workers)]
                 results = [f.result() for f in futures]
             successes = sum(r["successes"] for r in results)
             target = sum(r["target"] for r in results)
@@ -360,6 +368,9 @@ def main() -> int:
                 )
                 ok += 1
                 print(f"### account {i} done: {rec['email']} hosts={len(rec['hosts'])}", flush=True)
+            except DynuPanelDown as exc:
+                print(f"### STOP: {type(exc).__name__}: {exc}", flush=True)
+                break
             except Exception as exc:
                 print(f"### account {i} FAILED: {type(exc).__name__}: {exc}", flush=True)
                 if egress:
