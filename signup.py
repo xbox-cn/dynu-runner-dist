@@ -14,6 +14,15 @@ from mailbox import TempMail
 
 CHROME = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
 PROXY = "http://127.0.0.1:7897"
+
+
+class DynuPanelDown(RuntimeError):
+    """The Dynu control panel is missing a route for every account.
+
+    Raised when /ControlPanel/APICredentials answers 404 even for a session
+    that is logged in. Retrying accounts or switching egress cannot fix this;
+    the job should stop instead of burning its attempt budget.
+    """
 FIRST = ["Lukas", "Felix", "Jonas", "Max", "Paul", "Leon", "Finn", "Elias"]
 LAST = ["Schmidt", "Weber", "Fischer", "Meyer", "Wagner", "Becker", "Hoffmann"]
 
@@ -35,8 +44,47 @@ def parse_verification_link(text: str) -> str | None:
     return m.group(0) if m else None
 
 
+def _read_api_key(page) -> str | None:
+    """Read a visible API key from the credentials table."""
+    text = page.inner_text("body")
+    import re
+    m = re.search(r"API-Key:\s*([A-Za-z0-9]{16,})", text)
+    if m:
+        return m.group(1)
+    span = page.locator("span[id^='authenticationAPIKey']").first
+    if span.count():
+        value = (span.inner_text() or "").strip()
+        if len(value) >= 16 and " " not in value:
+            return value
+    return None
+
+
+def _generate_api_key(page) -> None:
+    """Click Generate API Credentials, then the confirmation submit if shown."""
+    button = page.locator(
+        "button[value='Generate API Credentials'], "
+        "input[value='Generate API Credentials']"
+    ).first
+    if not button.count():
+        print("[api] generate button not found", flush=True)
+        return
+    print("[api] generating API credential", flush=True)
+    button.click()
+    page.wait_for_timeout(2500)
+    confirm = page.locator(
+        "button[value='Generate API Credentials'], "
+        "input[value='Generate API Credentials']"
+    ).first
+    if confirm.count():
+        try:
+            confirm.click()
+        except Exception:
+            pass
+        page.wait_for_timeout(3000)
+
+
 def verify_login_get_key(account: dict, proxy: str = PROXY, headless: bool = True) -> str:
-    """Open the verification link, log in, reveal and return the API key."""
+    """Open the verification link, log in, generate if needed, return the API key."""
     link = account.get("verification_link")
     if not link:
         raise RuntimeError("missing verification link")
@@ -65,17 +113,32 @@ def verify_login_get_key(account: dict, proxy: str = PROXY, headless: bool = Tru
             raise RuntimeError("Dynu login failed: " + page.inner_text("body")[:500])
         page.goto("https://www.dynu.com/en-US/ControlPanel/APICredentials", wait_until="domcontentloaded", timeout=60000)
         page.wait_for_timeout(2500)
-        view = page.locator("tr:has-text('API Key') a[title='View']").first
-        if not view.count():
-            raise RuntimeError("API key View action not found")
-        view.click()
-        page.wait_for_timeout(2000)
-        text = page.inner_text("body")
-        import re
-        m = re.search(r"API-Key:\s*([A-Za-z0-9]+)", text)
-        if not m:
-            raise RuntimeError("API key not revealed: " + text[-800:])
-        key = m.group(1)
+        if "/404" in page.url:
+            # One reload distinguishes a transient edge response from the
+            # panel route itself being gone.
+            page.reload(wait_until="domcontentloaded", timeout=60000)
+            page.wait_for_timeout(2000)
+            if "/404" in page.url:
+                raise DynuPanelDown(
+                    "Dynu panel /ControlPanel/APICredentials returns 404 for a logged-in session"
+                )
+
+        key = _read_api_key(page)
+        if not key:
+            # Fresh accounts start with no credential row; Dynu now requires
+            # an explicit Generate API Credentials submit.
+            _generate_api_key(page)
+            key = _read_api_key(page)
+        if not key:
+            view = page.locator("a[title='View']").first
+            if view.count():
+                view.click()
+                page.wait_for_timeout(2500)
+                key = _read_api_key(page)
+        if not key:
+            text = page.inner_text("body")[-1200:]
+            print("[api] page", page.url, text.replace("\n", " | "), flush=True)
+            raise RuntimeError("API key not found")
         browser.close()
         return key
 
